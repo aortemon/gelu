@@ -1,60 +1,3 @@
-/*
- * main.cpp — Host driver for Laboratory Work 3: GELU on Ascend C.
- *
- * Runs all requested tensor sizes and all three kernel versions
- * (reference = built-in AscendC::Gelu for cross-check, naive_kernel,
- *  ub_tiling), validates accuracy against the double-precision erf GELU
- * reference rounded to float32, measures kernel execution time (excluding
- * allocation and H2D/D2H copies), computes GFLOPS / GB/s / Speedup and writes
- * results/metrics.csv + results/metrics.json incrementally.
- *
- * Build modes (see CMakeLists.txt):
- *   - CPU-debug / PV simulator (ASCENDC_CPU_DEBUG=1):
- *       kernels execute on the CANN CPU-debug simulator (libcpudebug +
- *       libpem_davinci PV model) via ICPU_RUN_KF; ACL calls are serviced by
- *       the ACL stub (libascendc_acl_stub).
- *   - Real NPU (default on hardware):
- *       kernels are launched with <<<blockDim, nullptr, stream>>> and timed
- *       with aclrtSynchronizeStream.
- *
- * Timing in the PV simulator
- * --------------------------
- * The PV cycle model needs ~20..30 microseconds of host wall time per element
- * per kernel, i.e. days for one 8192x1024 launch; full-size 50-iteration runs
- * are only feasible on real Ascend hardware.  Therefore the simulator build
- * uses a calibrated scaling mode by default:
- *   1. The exact kernel binaries are executed on a probe tensor of
- *      --sim-probe-elems elements (default 65000, includes a non-tile-multiple
- *      tail and multiple tiles per block) with the normal warmup + measured
- *      iterations.
- *   2. The simulator launch/fork overhead T0 is measured with an empty launch.
- *   3. For every requested (M, N), the per-element kernel cost
- *        rate = (mean_probe_time - T0) / probe_elems
- *      is scaled linearly:  time(M,N) = rate * M * N.
- *      The simulator's PV compute cost is strictly linear in vector repeats
- *      (verified to <1% over 4x..64x probe scaling), while UB tile loops add
- *      only a small constant per tile.
- *   4. Accuracy is validated on the full probe grid (65000 points over
- *      [-6, 6]); metrics.csv records timing_basis=simulator_pv_scaled,
- *      validated_elems and sim_scale_factor so this is never confused with
- *      full-size NPU measurements.
- * Pass --exact in the simulator to disable scaling and run literal full-size
- * kernels (only practical for tiny custom --sizes).
- *
- * Usage:
- *   gelu_bench [options]
- *     --sizes MxN,MxN,...   explicit size list (overrides default series)
- *     --warmup N            warmup iterations   (default 1 sim / 5 npu)
- *     --iters N             measured iterations (default 3 sim / 50 npu)
- *     --blocks N            vector blocks per launch (default 8)
- *     --ub-budget BYTES     UB budget for tiling (default 184320)
- *     --soc-version STR     SoC name for metadata (default Ascend910B1)
- *     --out-dir DIR         output directory (default results)
- *     --eps FLOAT           relative-error epsilon (default 1e-7)
- *     --exact               simulator: run literal full-size kernels
- *     --sim-probe-elems N   simulator scaled mode probe size (default 65000)
- *     --run-id N            run identifier stored in metrics
- */
 #include "acl/acl.h"
 #include "host/tiling_data.h"
 #include "host/metrics.hpp"
@@ -76,12 +19,6 @@
 #include <string>
 #include <vector>
 
-// ---------------------------------------------------------------------------
-// Kernel declarations / launch headers
-//   Simulator: direct device entry points called through ICPU_RUN_KF.
-//   NPU: generated aclrtlaunch_<kernel> stubs from ascendc_library, invoked
-//        with the standard ACLRT_LAUNCH_KERNEL macro (portable C++).
-// ---------------------------------------------------------------------------
 #if LAB3_SIMULATOR
 extern "C" __global__ __aicore__ void gelu_naive_kernel(GM_ADDR x, GM_ADDR y, GM_ADDR tiling);
 extern "C" __global__ __aicore__ void gelu_ub_tiling_kernel(GM_ADDR x, GM_ADDR y, GM_ADDR tiling);
@@ -96,7 +33,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t NAIVE_TILE_ELEMS = 1024;  // must match kernels/gelu_naive.cpp
+constexpr uint32_t NAIVE_TILE_ELEMS = 1024;
 
 enum KernelId : int {
     KID_REFERENCE = 0,
@@ -116,8 +53,6 @@ const char* version_name(int kid)
     }
 }
 
-// Launch helper. Returns elapsed milliseconds of one kernel invocation
-// (launch + synchronisation; excludes all host<->device copies).
 double launch_timed(int kid, uint32_t blocks, uint8_t* x, uint8_t* y, uint8_t* tiling,
                     aclrtStream stream)
 {
@@ -153,9 +88,6 @@ double launch_timed(int kid, uint32_t blocks, uint8_t* x, uint8_t* y, uint8_t* t
     return std::chrono::duration<double, std::milli>(t1 - t0).count();
 }
 
-// UB budget -> largest multiple-of-64 tile that fits:
-//   ub_tiling : inQ(2*tile*4) + outQ(2*tile*4) + work(2*tile*4) + mask
-//   reference : inQ(2*tile*4) + outQ(2*tile*4) + tmp(2*tile*4)
 uint32_t compute_tile_elems(uint32_t ub_budget, bool needs_mask)
 {
     uint32_t tile = (ub_budget / (6u * sizeof(float))) / 64u * 64u;
@@ -213,7 +145,7 @@ struct BenchOptions {
     int warmup = LAB3_SIMULATOR ? 1 : 5;
     int iters = LAB3_SIMULATOR ? 3 : 50;
     uint32_t blocks = 8;
-    uint32_t ub_budget = 184320;  // 180 KiB of the 192 KiB UB on Ascend910B
+    uint32_t ub_budget = 184320;
     std::string soc_version = "Ascend910B1";
     std::string out_dir = "results";
     double eps = 1e-7;
@@ -224,15 +156,13 @@ struct BenchOptions {
 
 std::vector<std::pair<uint32_t, uint32_t>> default_sizes()
 {
-    // Unique sizes from both series (identical lists, deduplicated):
-    //   Series 1 (M = 1024 fixed): N = 128 ... 8192
-    //   Series 2 (N = 1024 fixed): M = 128 ... 8192 (1024x1024 appears once)
+
     std::vector<std::pair<uint32_t, uint32_t>> s;
     const uint32_t fixed = 1024;
     const uint32_t dims[] = {128, 256, 512, 1024, 2048, 4096, 8192};
-    for (uint32_t d : dims) s.emplace_back(fixed, d);   // Series 1: M=1024, N=d
+    for (uint32_t d : dims) s.emplace_back(fixed, d);
     for (uint32_t d : dims) {
-        if (d != fixed) s.emplace_back(d, fixed);        // Series 2: M=d, N=1024
+        if (d != fixed) s.emplace_back(d, fixed);
     }
     return s;
 }
@@ -332,7 +262,6 @@ void fill_input(std::vector<float>& hx, uint64_t total, uint32_t padded)
     }
 }
 
-// Compute max_abs / max_rel vs the fp64-erf fp32 reference for one version.
 void fill_accuracy(const float* impl, const std::vector<float>& exact_ref,
                    const std::vector<float>& builtin_out, bool have_builtin, bool is_ref,
                    double eps, lab3::BenchRecord& rec)
@@ -345,8 +274,7 @@ void fill_accuracy(const float* impl, const std::vector<float>& exact_ref,
         rec.vs_builtin = {0.0, 0.0};
     }
     if (is_ref) {
-        // Built-in AscendC::Gelu uses the tanh approximation, so its
-        // deviation from erf-exact GELU is a formula difference (~5e-4).
+
         rec.pass = (rec.vs_exact.max_abs_err <= lab3::ACC_ATOL_TANH_REF);
     } else {
         rec.pass = (rec.vs_exact.max_abs_err <= lab3::ACC_ATOL_ERF &&
@@ -366,9 +294,6 @@ void print_record(const lab3::BenchRecord& rec)
     std::fflush(stdout);
 }
 
-// ---------------------------------------------------------------------------
-// Literal measurement path (NPU, or --exact simulator for small sizes)
-// ---------------------------------------------------------------------------
 int run_measured(const BenchOptions& opt, const std::string& mode, aclrtStream stream,
                  lab3::MetricsWriter& writer)
 {
@@ -464,7 +389,6 @@ int run_measured(const BenchOptions& opt, const std::string& mode, aclrtStream s
             size_records.push_back(rec);
         }
 
-        // Speedup S = t_naive / t_version; by definition S(naive) = 1.0.
         double t_naive = 0.0;
         for (const auto& r : size_records) {
             if (r.version == "naive_kernel") t_naive = r.timing.mean_ms;
@@ -484,11 +408,9 @@ int run_measured(const BenchOptions& opt, const std::string& mode, aclrtStream s
 }
 
 #if LAB3_SIMULATOR
-// ---------------------------------------------------------------------------
-// Simulator PV calibrated-scaling path (see file header)
-// ---------------------------------------------------------------------------
+
 struct ProbeStats {
-    lab3::TimingStats raw;  // includes simulator fork overhead T0
+    lab3::TimingStats raw;
     double rate_ms_per_elem = 0.0;
     lab3::AccuracyStats vs_exact;
     lab3::AccuracyStats vs_builtin;
@@ -520,7 +442,6 @@ int run_sim_scaled(const BenchOptions& opt, aclrtStream stream, lab3::MetricsWri
     std::vector<float> exact_ref;
     lab3::compute_gelu_exact_reference(hx.data(), probe, probe_padded, exact_ref);
 
-    // ---- 1. Measure simulator launch/fork overhead T0 with an empty launch ----
     {
         TilingPlan empty_plan;
         empty_plan.padded = 0;
@@ -548,7 +469,6 @@ int run_sim_scaled(const BenchOptions& opt, aclrtStream stream, lab3::MetricsWri
                 "size metrics are scaled from the measured probe (timing_basis=simulator_pv_scaled)\n");
     std::fflush(stdout);
 
-    // ---- 2. Probe each kernel version with the normal warmup/measured loop ----
     ProbeStats pr[3];
     std::vector<float> hy(probe_padded, 0.0f);
     std::vector<float> builtin_out(probe_padded, 0.0f);
@@ -607,7 +527,6 @@ int run_sim_scaled(const BenchOptions& opt, aclrtStream stream, lab3::MetricsWri
     aclrtFree(dev_y);
     aclrtFree(dev_tiling);
 
-    // ---- 3. Scale the measured per-element cost to every requested size ----
     for (const auto& mn : opt.sizes) {
         const uint32_t M = mn.first;
         const uint32_t N = mn.second;
@@ -632,7 +551,7 @@ int run_sim_scaled(const BenchOptions& opt, aclrtStream stream, lab3::MetricsWri
             st.min_ms = scaled_stat(pr[oi].raw.min_ms);
             st.max_ms = scaled_stat(pr[oi].raw.max_ms);
             st.std_ms = pr[oi].raw.std_ms * scale;
-            // Keep mean consistent with scaled range.
+
             if (st.min_ms > st.mean_ms) st.min_ms = st.mean_ms;
             if (st.max_ms < st.mean_ms) st.max_ms = st.mean_ms;
 
@@ -678,9 +597,9 @@ int run_sim_scaled(const BenchOptions& opt, aclrtStream stream, lab3::MetricsWri
     }
     return 0;
 }
-#endif  // LAB3_SIMULATOR
+#endif
 
-}  // namespace
+}
 
 int main(int argc, char** argv)
 {

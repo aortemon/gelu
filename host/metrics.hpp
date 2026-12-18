@@ -1,27 +1,3 @@
-/*
- * metrics.hpp — Performance metrics, accuracy validation and export helpers
- * for Laboratory Work 3 (GELU on Ascend C).
- *
- * Metric definitions (all SI decimal units, i.e. 1e9 for Giga):
- *
- *   t          : mean kernel execution time in milliseconds (host wall clock
- *                around kernel launch + stream synchronisation; host<->device
- *                copies and buffer allocation are NOT included in t).
- *   GFLOPS     = M * N * FLOP_PER_ELEMENT / (t_sec * 1e9)
- *   GB/s       = Bytes / (t_sec * 1e9),  Bytes = 2 * M * N * sizeof(float)
- *                (STREAM convention: read X once + write Y once = 8 bytes/elem)
- *   Speedup S  = t_naive_kernel / t_impl                (S = 1.0 for naive)
- *   MaxAbsErr  = max_i |Y_impl[i] - Y_ref[i]|
- *   MaxRelErr  = max_i |Y_impl[i] - Y_ref[i]| / (|Y_ref[i]| + eps), eps=1e-7
- *
- * Y_ref is the float32-rounded value of the double-precision exact erf GELU:
- *   Y_ref[i] = (float)( 0.5 * x[i] * (1 + erf(x[i] / sqrt(2))) )
- * (mathematically identical to 0.5*x*(1+erf(x/sqrt2)) evaluated in fp64 and
- *  rounded to fp32 once — the conventional "NumPy/PyTorch float32 CPU
- *  reference").  For naive_kernel / ub_tiling we additionally report the
- * deviation from the built-in AscendC::Gelu kernel (`vs_builtin`) which uses
- * the tanh approximation and therefore intentionally deviates by ~4.7e-4.
- */
 #ifndef LAB3_METRICS_HPP
 #define LAB3_METRICS_HPP
 
@@ -38,32 +14,13 @@
 
 namespace lab3 {
 
-// ---------------------------------------------------------------------------
-// FLOP_PER_ELEMENT — documented breakdown (must match gelu_erf_ops.h)
-// ---------------------------------------------------------------------------
-//   z   = x * INV_SQRT2                            1 mul
-//   az  = |z|                                      1 abs
-//   den = 1 + p * az                               1 mul + 1 add
-//   t   = 1 / den              (Duplicate + Div)   1 div
-//   P(t) Horner (5 mul + 4 add)                    9
-//   z2  = z * z                                    1 mul
-//   -z2 = z2 * (-1)                                1 mul
-//   e   = exp(-z2)                                 1 exp
-//   R   = P * e                                    1 mul
-//   xR  = x * R                                    1 mul
-//   S   = 0.5 * xR                                 1 mul
-//   pos = x - S                                    1 sub
-//   GELU = select(x<0, S, pos)                     predicate (not counted)
-//   -------------------------------------------------------------
-//   TOTAL                                          21 FLOPs / element
 constexpr uint32_t FLOP_PER_ELEMENT = 21;
-constexpr double BYTES_PER_ELEMENT_IO = 2.0 * sizeof(float);  // 8 bytes (read X + write Y)
+constexpr double BYTES_PER_ELEMENT_IO = 2.0 * sizeof(float);
 
-// Accuracy acceptance thresholds (float32)
-constexpr double EPS_REL_DENOM      = 1e-7;   // epsilon protecting relative error
-constexpr double ACC_ATOL_ERF       = 1e-5;   // erf-based kernels vs fp64-erf fp32 ref
+constexpr double EPS_REL_DENOM      = 1e-7;
+constexpr double ACC_ATOL_ERF       = 1e-5;
 constexpr double ACC_RTOL_ERF       = 1e-2;
-constexpr double ACC_ATOL_TANH_REF  = 1e-3;   // built-in tanh Gelu formula envelope
+constexpr double ACC_ATOL_TANH_REF  = 1e-3;
 
 struct TimingStats {
     double mean_ms = 0.0;
@@ -116,10 +73,6 @@ inline double calc_speedup(double t_naive_ms, double t_impl_ms)
     return (t_impl_ms > 0.0) ? (t_naive_ms / t_impl_ms) : 0.0;
 }
 
-// ---------------------------------------------------------------------------
-// Exact float32 reference: double-precision erf GELU rounded to fp32.
-// Inputs are the padded device buffers copied to host; tail beyond n is zero.
-// ---------------------------------------------------------------------------
 inline void compute_gelu_exact_reference(const float* x, uint32_t n, uint32_t padded,
                                          std::vector<float>& ref_out)
 {
@@ -154,9 +107,9 @@ inline AccuracyStats compute_accuracy(const float* impl, const float* ref, uint3
 
 struct BenchRecord {
     int run_id = 0;
-    std::string mode;          // "simulator-pv" | "npu"
+    std::string mode;
     std::string soc_version;
-    std::string version;       // "reference" | "naive_kernel" | "ub_tiling"
+    std::string version;
     uint32_t M = 0;
     uint32_t N = 0;
     uint64_t total_elems = 0;
@@ -170,10 +123,10 @@ struct BenchRecord {
     TimingStats timing;
     double gflops = 0.0;
     double gbps = 0.0;
-    double speedup = 1.0;      // S = t_naive / t_version (naive = 1.0)
-    std::string timing_basis = "measured";  // "measured" | "simulator_pv_scaled"
-    uint32_t validated_elems = 0;           // elements actually checked vs erf reference
-    double sim_scale_factor = 1.0;          // virtual_size / probe_size (1 when measured)
+    double speedup = 1.0;
+    std::string timing_basis = "measured";
+    uint32_t validated_elems = 0;
+    double sim_scale_factor = 1.0;
     AccuracyStats vs_exact;
     AccuracyStats vs_builtin;
     bool pass = false;
@@ -188,16 +141,12 @@ inline std::string now_timestamp()
     return std::string(buf);
 }
 
-// ---------------------------------------------------------------------------
-// CSV + JSON exporter (appends CSV, rewrites JSON after each record so that
-// partial results are always valid on disk).
-// ---------------------------------------------------------------------------
 class MetricsWriter {
 public:
     MetricsWriter(const std::string& csv_path, const std::string& json_path)
         : csv_path_(csv_path), json_path_(json_path)
     {
-        // write header if file does not exist / is empty
+
         bool need_header = true;
         {
             std::ifstream f(csv_path_);
@@ -303,6 +252,6 @@ private:
     std::vector<BenchRecord> records_;
 };
 
-}  // namespace lab3
+}
 
-#endif  // LAB3_METRICS_HPP
+#endif

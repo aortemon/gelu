@@ -1,20 +1,4 @@
 #!/usr/bin/env python3
-"""Generate report tables and plots for Laboratory Work 3 (GELU on Ascend C).
-
-Input:
-    results/metrics.csv  (produced by gelu_bench)
-
-Outputs:
-    results/tables.md               tables 1-4 + validation table
-    results/plots/plot1_fixedM_gflops.png
-    results/plots/plot2_fixedM_gbs.png
-    results/plots/plot3_fixedM_time.png
-    results/plots/plot1_fixedN_gflops.png
-    results/plots/plot2_fixedN_gbs.png
-    results/plots/plot3_fixedN_time.png
-
-All plots are saved at 300 DPI with grid, legend, axis labels and units.
-"""
 
 from __future__ import annotations
 
@@ -44,9 +28,8 @@ VERSION_STYLES = {
 
 DIMS = [128, 256, 512, 1024, 2048, 4096, 8192]
 
-
 def canonical_sizes() -> list[tuple[int, int]]:
-    """Unique benchmark sizes in report order (Series 1 then Series 2)."""
+
     out: list[tuple[int, int]] = []
     for d in DIMS:
         out.append((1024, d))
@@ -55,22 +38,17 @@ def canonical_sizes() -> list[tuple[int, int]]:
             out.append((d, 1024))
     return out
 
-
 def fmt_time(v: float) -> str:
     return f"{v:.3f}"
-
 
 def fmt_metric(v: float) -> str:
     return f"{v:.6f}"
 
-
 def fmt_speedup(v: float) -> str:
     return f"{v:.3f}"
 
-
 def fmt_err(v: float) -> str:
     return f"{v:.3e}"
-
 
 def md_table(headers: list[str], rows: list[list[str]], aligns: list[str] | None = None) -> str:
     if aligns is None:
@@ -79,7 +57,6 @@ def md_table(headers: list[str], rows: list[list[str]], aligns: list[str] | None
     for row in rows:
         lines.append("| " + " | ".join(row) + " |")
     return "\n".join(lines)
-
 
 def load_metrics(csv_path: Path) -> pd.DataFrame:
     if not csv_path.exists():
@@ -98,8 +75,6 @@ def load_metrics(csv_path: Path) -> pd.DataFrame:
     if missing:
         raise ValueError(f"metrics CSV is missing columns: {missing}")
 
-    # If the CSV contains several benchmark invocations appended together,
-    # report only the latest run_id.
     df["run_id"] = pd.to_numeric(df["run_id"], errors="coerce").fillna(-1).astype(int)
     latest = int(df["run_id"].max())
     df = df[df["run_id"] == latest].copy()
@@ -116,13 +91,11 @@ def load_metrics(csv_path: Path) -> pd.DataFrame:
             df[col] = pd.to_numeric(df[col], errors="coerce")
     return df
 
-
 def ordered_sizes_in_df(df: pd.DataFrame) -> list[tuple[int, int]]:
     present = {(int(m), int(n)) for m, n in zip(df["M"], df["N"])}
     ordered = [s for s in canonical_sizes() if s in present]
     extra = sorted(present - set(ordered), key=lambda s: (s[0] * s[1], s[0], s[1]))
     return ordered + extra
-
 
 def write_tables(df: pd.DataFrame, tables_path: Path) -> None:
     sizes = ordered_sizes_in_df(df)
@@ -176,7 +149,6 @@ def write_tables(df: pd.DataFrame, tables_path: Path) -> None:
                      "(`timing_basis=measured`).")
         lines.append("")
 
-    # Table 1: time
     rows = []
     for m, n in sizes:
         r0 = pivot[(m, n)]
@@ -192,7 +164,6 @@ def write_tables(df: pd.DataFrame, tables_path: Path) -> None:
                           ["---", "---:", "---:", "---:", "---:"]))
     lines.append("")
 
-    # Table 2: GFLOPS
     rows = []
     for m, n in sizes:
         r0 = pivot[(m, n)]
@@ -209,7 +180,6 @@ def write_tables(df: pd.DataFrame, tables_path: Path) -> None:
                           ["---", "---:", "---:", "---:", "---:"]))
     lines.append("")
 
-    # Table 3: GB/s
     rows = []
     for m, n in sizes:
         r0 = pivot[(m, n)]
@@ -226,7 +196,6 @@ def write_tables(df: pd.DataFrame, tables_path: Path) -> None:
                           ["---", "---:", "---:", "---:", "---:"]))
     lines.append("")
 
-    # Table 4: speedup
     rows = []
     for m, n in sizes:
         r0 = pivot[(m, n)]
@@ -248,7 +217,6 @@ def write_tables(df: pd.DataFrame, tables_path: Path) -> None:
                           ["---", "---:", "---:", "---:", "---:"]))
     lines.append("")
 
-    # Validation table
     headers = ["Size (M x N)", "Elements"]
     aligns = ["---", "---:"]
     for v in VERSIONS:
@@ -293,7 +261,6 @@ def write_tables(df: pd.DataFrame, tables_path: Path) -> None:
     tables_path.parent.mkdir(parents=True, exist_ok=True)
     tables_path.write_text("\n".join(lines), encoding="utf-8")
     print(f"[report] wrote {tables_path}")
-
 
 def plot_metric(
     df: pd.DataFrame,
@@ -368,7 +335,6 @@ def plot_metric(
     plt.close(fig)
     print(f"[report] wrote {out_path}")
 
-
 def make_plots(df: pd.DataFrame, plots_dir: Path) -> None:
     bases = sorted(df["timing_basis"].dropna().astype(str).unique().tolist())
     sim_scaled = any("simulator" in b for b in bases)
@@ -398,10 +364,9 @@ def make_plots(df: pd.DataFrame, plots_dir: Path) -> None:
             f"{prefix}: Time vs {x_field}",
         )
 
-
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--results-dir", default=str(root / "results"),
                         help="directory containing metrics.csv (default: <project>/results)")
     args = parser.parse_args()
@@ -414,7 +379,6 @@ def main() -> int:
     write_tables(df, results_dir / "tables.md")
     make_plots(df, plots_dir)
 
-    # Small machine-readable manifest of what was generated.
     manifest = {
         "source": str(results_dir / "metrics.csv"),
         "rows": int(len(df)),
@@ -428,7 +392,6 @@ def main() -> int:
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

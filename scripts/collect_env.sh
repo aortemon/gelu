@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# collect_env.sh — collect build/runtime environment information for Lab 3.
-#
-# Usage:
-#   scripts/collect_env.sh [output_file]
-# Default output: <project_root>/results/env_info.txt
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -1,30 +1,4 @@
 #!/usr/bin/env bash
-# run_benchmarks.sh — Build, run, and post-process the Lab 3 GELU benchmark.
-#
-# Usage:
-#   scripts/run_benchmarks.sh
-#
-# Environment overrides:
-#   FORCE_MODE=auto|cpu|npu   force simulator (cpu) or real NPU path
-#   SOC_VERSION=Ascend910B1   SoC name (npu mode / metadata)
-#   BUILD_DIR=<dir>           default: <project>/build
-#   RESULTS_DIR=<dir>         default: <project>/results
-#   SIZES=MxN,MxN,...         override the default unique 13-size list
-#   WARMUP / ITERS            measured loop (npu default: 5 / 50)
-#   SIM_WARMUP / SIM_ITERS    probe loop in simulator scaled mode (default: 1 / 2)
-#   SIM_PROBE_ELEMS           probe tensor size in simulator scaled mode (default: 65000)
-#   EXACT=1                   simulator only: run literal full-size kernels (tiny SIZES only!)
-#   BLOCKS / UB_BUDGET        override blockDim / UB tiling budget
-#   SKIP_BUILD=1              reuse existing build/gelu_bench
-#
-# Behavior:
-#   * If an Ascend NPU is detected (/dev/davinci*), builds RUN_MODE=npu and
-#     records literal full-size measurements (timing_basis=measured).
-#   * Otherwise builds RUN_MODE=cpu (CPU-debug / PV simulator) and runs the
-#     calibrated probe/scaling mode by default (timing_basis=simulator_pv_scaled),
-#     because literal full-size 50-iteration PV simulator runs take days.
-#   * Both paths write results/metrics.csv, results/metrics.json,
-#     results/env_info.txt, results/tables.md and results/plots/*.png.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,9 +18,6 @@ RESULTS_DIR="$(cd "$RESULTS_DIR" && pwd)"
 mkdir -p "$BUILD_DIR"
 BUILD_DIR="$(cd "$BUILD_DIR" && pwd)"
 
-# ---------------------------------------------------------------------------
-# Decide mode
-# ---------------------------------------------------------------------------
 detect_npu() {
     compgen -G "/dev/davinci*" > /dev/null 2>&1 || return 1
     local smi=""
@@ -81,21 +52,16 @@ if [ "$MODE" = "cpu" ]; then
     echo "[run] note         : no NPU available -> CPU-debug PV simulator; default calibrated probe scaling"
 fi
 
-# Clean previous metrics so the new run is self-contained.
 rm -f "$RESULTS_DIR/metrics.csv" "$RESULTS_DIR/metrics.json" "$RESULTS_DIR/report_manifest.json"
 
 if [ "$MODE" = "npu" ]; then
     if [ -r "$CANN_ROOT/set_env.sh" ]; then
         set +u
-        # shellcheck disable=SC1091
         source "$CANN_ROOT/set_env.sh" > /dev/null 2>&1 || true
         set -u
     fi
 fi
 
-# ---------------------------------------------------------------------------
-# Build
-# ---------------------------------------------------------------------------
 configure_build() {
     local mode="$1"
     if [ ! -f "$BUILD_DIR/.lab3_run_mode" ] || [ "$(cat "$BUILD_DIR/.lab3_run_mode" 2>/dev/null || true)" != "$mode" ]; then
@@ -131,9 +97,6 @@ if [ ! -x "$BIN" ]; then
     exit 1
 fi
 
-# ---------------------------------------------------------------------------
-# Run benchmark
-# ---------------------------------------------------------------------------
 ARGS=(--out-dir "$RESULTS_DIR" --soc-version "$SOC_VERSION")
 if [ -n "${SIZES:-}" ]; then
     ARGS+=(--sizes "$SIZES")
@@ -165,8 +128,6 @@ fi
 
 echo "[run] executing: $BIN ${ARGS[*]}"
 set +e
-# Run from the build directory so CPU-debug simulator scratch output
-# (cceprint/, npuchk/, stub_reg.log) stays inside build/ and not the project root.
 ( cd "$BUILD_DIR" && "$BIN" "${ARGS[@]}" ) 2>&1 | tee "$RESULTS_DIR/benchmark.log"
 BENCH_RC=${PIPESTATUS[0]}
 set -e
@@ -179,9 +140,6 @@ if [ ! -s "$RESULTS_DIR/metrics.csv" ]; then
     exit 1
 fi
 
-# ---------------------------------------------------------------------------
-# Environment info + report assets
-# ---------------------------------------------------------------------------
 bash "$ROOT/scripts/collect_env.sh" "$RESULTS_DIR/env_info.txt"
 {
     echo ""
@@ -206,9 +164,6 @@ bash "$ROOT/scripts/collect_env.sh" "$RESULTS_DIR/env_info.txt"
 
 python3 "$ROOT/scripts/generate_report_assets.py" --results-dir "$RESULTS_DIR"
 
-# ---------------------------------------------------------------------------
-# Verify expected artifacts
-# ---------------------------------------------------------------------------
 EXPECTED=(
     "$RESULTS_DIR/env_info.txt"
     "$RESULTS_DIR/metrics.csv"
